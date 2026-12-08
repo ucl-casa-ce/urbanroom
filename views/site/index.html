@@ -4,6 +4,11 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>UCL Urban Room — Visitor Footfall Dashboard</title>
+  <meta name="description" content="Live visitor footfall dashboard for the UCL Urban Room at One Pool Street (UCL East), plotting entrance line-crossing counts from a Milesight VS121 sensor via UCL CASA Connected Environments.">
+  <meta property="og:title" content="UCL Urban Room — Visitor Footfall Dashboard">
+  <meta property="og:description" content="Live visitor footfall dashboard for the UCL Urban Room at One Pool Street (UCL East), plotting entrance line-crossing counts from a Milesight VS121 sensor.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://urbanroom.cetools.org">
   <link rel="stylesheet" href="/css/style.css">
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js" defer></script>
   <script src="/js/dashboard.js" defer></script>
@@ -149,10 +154,34 @@
 
   <footer class="ucl-footer">
     <div class="container footer-inner">
-      <p>
-        UCL Urban Room · One Pool Street, UCL East, London E20 2AF · Sensor data via UCL CASA Connected Environments (<span id="tz-label">Europe/London</span>, auto-refreshes every 5 mins)
-      </p>
-      <p id="last-updated"></p>
+      <div class="footer-meta">
+        <p>
+          UCL Urban Room · One Pool Street, UCL East, London E20 2AF · Sensor data via
+          <a
+            class="footer-link"
+            href="https://www.connected-environments.org"
+            target="_blank"
+            rel="noopener noreferrer"
+          >UCL CASA Connected Environments</a>
+          (<span id="tz-label">Europe/London</span>, auto-refreshes every 5 mins)
+        </p>
+        <p class="footer-updated" id="last-updated"></p>
+      </div>
+      <a
+        class="footer-logo-link"
+        href="https://www.ucl.ac.uk/bartlett/casa"
+        target="_blank"
+        rel="noopener noreferrer"
+        aria-label="UCL The Bartlett Centre for Advanced Spatial Analysis (CASA)"
+      >
+        <img
+          class="footer-logo"
+          src="/img/casa-logo.png"
+          alt="UCL — The Bartlett Centre for Advanced Spatial Analysis"
+          width="170"
+          height="66"
+        >
+      </a>
     </div>
   </footer>
 </body>
