@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Error — UCL Urban Room Dashboard</title>
+  <link rel="stylesheet" href="/css/style.css">
+</head>
+<body>
+  <header class="ucl-masthead">
+    <div class="ucl-topbar">
+      <div class="container ucl-topbar-inner">
+        <div class="ucl-brand">
+          <span class="ucl-mark" aria-hidden="true">UCL</span>
+          <span class="ucl-divider" aria-hidden="true"></span>
+          <span class="ucl-faculty">The Bartlett · UCL Urban Laboratory</span>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="container page-main">
+    <section class="panel error-panel">
+      <p class="kpi-label">UCL Urban Room</p>
+      <h1><%= message %></h1>
+      <% if (error && error.status) { %>
+        <p class="kpi-meta">Status code: <%= error.status %></p>
+      <% } %>
+      <p style="margin-top: 1.5rem;">
+        <a class="btn btn-primary" href="/">Back to dashboard</a>
+      </p>
+    </section>
+  </main>
+</body>
+</html>

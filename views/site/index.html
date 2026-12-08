@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>UCL Urban Room — Visitor Footfall Dashboard</title>
+  <link rel="stylesheet" href="/css/style.css">
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js" defer></script>
+  <script src="/js/dashboard.js" defer></script>
+</head>
+<body>
+  <header class="ucl-masthead">
+    <div class="ucl-topbar">
+      <div class="container ucl-topbar-inner">
+        <div class="ucl-brand">
+          <span class="ucl-mark" aria-hidden="true">UCL</span>
+          <span class="ucl-divider" aria-hidden="true"></span>
+          <span class="ucl-faculty">The Bartlett · UCL Urban Laboratory</span>
+        </div>
+        <a
+          class="ucl-backlink"
+          href="https://www.ucl.ac.uk/bartlett/urban-lab/about/ucl-east-ucl-urban-room-and-masc-global-urbanism/ucl-urban-room"
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          UCL Urban Room webpage &rarr;
+        </a>
+      </div>
+    </div>
+
+    <div class="ucl-hero">
+      <div class="container ucl-hero-inner">
+        <div class="hero-copy">
+          <nav class="breadcrumb" aria-label="Breadcrumb">
+            <span>UCL East</span>
+            <span aria-hidden="true">/</span>
+            <span>One Pool Street</span>
+            <span aria-hidden="true">/</span>
+            <span class="breadcrumb-current">Curator Footfall Dashboard</span>
+          </nav>
+          <h1>UCL Urban Room</h1>
+          <p class="hero-subtitle">
+            Live entrance line-crossing counts from the Milesight VS121 sensor · Standard exhibition hours Mon–Sat, 10:00–16:00
+          </p>
+        </div>
+
+        <div class="hero-actions">
+          <div class="status-pill" id="sensor-status" aria-live="polite">
+            <span class="status-dot" id="status-dot"></span>
+            <span id="status-text">Checking sensor…</span>
+          </div>
+          <button type="button" class="btn btn-hero" id="refresh-btn" title="Refresh data">
+            Refresh
+          </button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="container page-main">
+    <div class="alert-banner" id="error-banner" role="alert" hidden></div>
+
+    <section class="kpi-grid" aria-label="Visitor summary">
+      <article class="kpi-card kpi-card--primary">
+        <p class="kpi-label">Visitors Today</p>
+        <p class="kpi-value" id="kpi-today">—</p>
+        <p class="kpi-meta" id="kpi-today-meta">Loading…</p>
+      </article>
+      <article class="kpi-card">
+        <p class="kpi-label">Last 7 Days</p>
+        <p class="kpi-value" id="kpi-7d">—</p>
+        <p class="kpi-meta" id="kpi-7d-meta">Loading…</p>
+      </article>
+      <article class="kpi-card">
+        <p class="kpi-label">Last 30 Days</p>
+        <p class="kpi-value" id="kpi-30d">—</p>
+        <p class="kpi-meta" id="kpi-30d-meta">Loading…</p>
+      </article>
+      <article class="kpi-card">
+        <p class="kpi-label">Peak in View</p>
+        <p class="kpi-value" id="kpi-peak">—</p>
+        <p class="kpi-meta" id="kpi-peak-meta">Loading…</p>
+      </article>
+    </section>
+
+    <section class="panel" aria-label="Visitor counts over time">
+      <div class="panel-toolbar">
+        <div class="range-group" role="tablist" aria-label="Time range">
+          <button type="button" class="range-btn" data-range="today" role="tab" aria-selected="false">Today</button>
+          <button type="button" class="range-btn" data-range="24h" role="tab" aria-selected="false">24 Hours</button>
+          <button type="button" class="range-btn is-active" data-range="7d" role="tab" aria-selected="true">7 Days</button>
+          <button type="button" class="range-btn" data-range="30d" role="tab" aria-selected="false">30 Days</button>
+          <button type="button" class="range-btn" data-range="90d" role="tab" aria-selected="false">90 Days</button>
+        </div>
+
+        <div class="toolbar-controls">
+          <div class="window-toggle" id="window-toggle" hidden>
+            <button type="button" class="toggle-chip is-active" data-window="1d">Daily</button>
+            <button type="button" class="toggle-chip" data-window="1h">Hourly</button>
+          </div>
+          <label class="checkbox-control">
+            <input type="checkbox" id="show-exits" checked>
+            <span>Show exits</span>
+          </label>
+          <a class="btn btn-primary" id="export-csv-btn" href="/api/export.csv?range=7d&window=1d">
+            Export CSV
+          </a>
+        </div>
+      </div>
+
+      <div class="panel-subbar">
+        <p class="range-summary" id="range-summary">Loading visitor counts…</p>
+        <div class="legend">
+          <span class="legend-item"><span class="swatch swatch--in"></span>Entries (In)</span>
+          <span class="legend-item" id="legend-out"><span class="swatch swatch--out"></span>Exits (Out)</span>
+          <span class="legend-item" id="legend-shade"><span class="swatch swatch--shade"></span><span id="legend-shade-label">Weekend</span></span>
+        </div>
+      </div>
+
+      <div class="chart-wrap">
+        <canvas id="footfallChart"></canvas>
+      </div>
+    </section>
+
+    <section class="panel" aria-label="Detailed breakdown">
+      <div class="panel-header">
+        <h2>Period Breakdown</h2>
+        <p class="panel-hint" id="table-hint">Exact counts per interval (Europe/London)</p>
+      </div>
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Period</th>
+              <th class="num">Entries (In)</th>
+              <th class="num">Exits (Out)</th>
+              <th class="bar-col">Relative Footfall</th>
+            </tr>
+          </thead>
+          <tbody id="breakdown-body">
+            <tr>
+              <td colspan="4" class="empty-cell">Loading…</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <footer class="ucl-footer">
+    <div class="container footer-inner">
+      <p>
+        UCL Urban Room · One Pool Street, UCL East, London E20 2AF · Sensor data via UCL CASA Connected Environments (<span id="tz-label">Europe/London</span>, auto-refreshes every 5 mins)
+      </p>
+      <p id="last-updated"></p>
+    </div>
+  </footer>
+</body>
+</html>
