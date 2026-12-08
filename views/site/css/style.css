@@ -99,13 +99,17 @@ body {
   font-weight: 500;
 }
 
-.ucl-backlink {
+.ucl-backlink,
+.ucl-backlink:link,
+.ucl-backlink:visited {
   color: var(--ucl-heritage-blue);
   text-decoration: none;
   font-weight: 600;
 }
 
-.ucl-backlink:hover {
+.ucl-backlink:hover,
+.ucl-backlink:focus-visible {
+  color: #ffffff;
   text-decoration: underline;
 }
 
@@ -572,14 +576,18 @@ body {
   color: rgba(255, 255, 255, 0.65);
 }
 
-.footer-link {
-  color: var(--ucl-heritage-blue);
-  text-decoration: none;
+.ucl-footer a.footer-link,
+.ucl-footer a.footer-link:link,
+.ucl-footer a.footer-link:visited {
+  color: #ffffff;
+  text-decoration: underline;
+  text-underline-offset: 3px;
   font-weight: 600;
 }
 
-.footer-link:hover {
-  text-decoration: underline;
+.ucl-footer a.footer-link:hover,
+.ucl-footer a.footer-link:focus-visible {
+  color: var(--ucl-heritage-blue);
 }
 
 .footer-logo-link {
