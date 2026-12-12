@@ -4,14 +4,14 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>UCL Urban Room — Visitor Footfall Dashboard</title>
-  <meta name="description" content="Live visitor footfall dashboard for the UCL Urban Room at One Pool Street (UCL East), plotting entrance line-crossing counts from a Milesight VS121 sensor via UCL CASA Connected Environments.">
+  <meta name="description" content="Live visitor footfall dashboard for the UCL Urban Room at One Pool Street (UCL East), estimating unique visits, room occupancy, and visitor-hours from an anonymous Milesight VS121 entrance counter via UCL CASA Connected Environments.">
   <meta property="og:title" content="UCL Urban Room — Visitor Footfall Dashboard">
-  <meta property="og:description" content="Live visitor footfall dashboard for the UCL Urban Room at One Pool Street (UCL East), plotting entrance line-crossing counts from a Milesight VS121 sensor.">
+  <meta property="og:description" content="Live visitor estimates, room occupancy, and visitor-hours for the UCL Urban Room at One Pool Street (UCL East).">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://urbanroom.cetools.org">
-  <link rel="stylesheet" href="/css/style.css?v=2">
+  <link rel="stylesheet" href="/css/style.css?v=3">
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js" defer></script>
-  <script src="/js/dashboard.js" defer></script>
+  <script src="/js/dashboard.js?v=2" defer></script>
 </head>
 <body>
   <header class="ucl-masthead">
@@ -45,7 +45,7 @@
           </nav>
           <h1>UCL Urban Room</h1>
           <p class="hero-subtitle">
-            Live entrance line-crossing counts from the Milesight VS121 sensor · Standard exhibition hours Mon–Sat, 10:00–16:00
+            Estimated visits, room occupancy &amp; visitor-hours from an anonymous Milesight VS121 entrance sensor · Public exhibition hours Mon–Sat, 10:00–16:00
           </p>
         </div>
 
@@ -67,24 +67,24 @@
 
     <section class="kpi-grid" aria-label="Visitor summary">
       <article class="kpi-card kpi-card--primary">
-        <p class="kpi-label">Visitors Today</p>
+        <p class="kpi-label">Est. Visits Today</p>
         <p class="kpi-value" id="kpi-today">—</p>
         <p class="kpi-meta" id="kpi-today-meta">Loading…</p>
       </article>
       <article class="kpi-card">
-        <p class="kpi-label">Last 7 Days</p>
+        <p class="kpi-label">Last 7 Days (Est.)</p>
         <p class="kpi-value" id="kpi-7d">—</p>
         <p class="kpi-meta" id="kpi-7d-meta">Loading…</p>
       </article>
       <article class="kpi-card">
-        <p class="kpi-label">Last 30 Days</p>
-        <p class="kpi-value" id="kpi-30d">—</p>
-        <p class="kpi-meta" id="kpi-30d-meta">Loading…</p>
+        <p class="kpi-label">Peak Occupancy</p>
+        <p class="kpi-value" id="kpi-peak-occ">—</p>
+        <p class="kpi-meta" id="kpi-peak-occ-meta">Loading…</p>
       </article>
       <article class="kpi-card">
-        <p class="kpi-label">Peak in View</p>
-        <p class="kpi-value" id="kpi-peak">—</p>
-        <p class="kpi-meta" id="kpi-peak-meta">Loading…</p>
+        <p class="kpi-label">Visitor-Hours</p>
+        <p class="kpi-value" id="kpi-person-hours">—</p>
+        <p class="kpi-meta" id="kpi-person-hours-meta">Loading…</p>
       </article>
     </section>
 
@@ -99,13 +99,18 @@
         </div>
 
         <div class="toolbar-controls">
+          <div class="mode-group" role="tablist" aria-label="Chart view">
+            <button type="button" class="mode-btn is-active" data-mode="estimated" role="tab" aria-selected="true">Estimated Visits</button>
+            <button type="button" class="mode-btn" data-mode="occupancy" role="tab" aria-selected="false">Peak Occupancy</button>
+            <button type="button" class="mode-btn" data-mode="raw" role="tab" aria-selected="false">Raw In / Out</button>
+          </div>
           <div class="window-toggle" id="window-toggle" hidden>
             <button type="button" class="toggle-chip is-active" data-window="1d">Daily</button>
             <button type="button" class="toggle-chip" data-window="1h">Hourly</button>
           </div>
-          <label class="checkbox-control">
-            <input type="checkbox" id="show-exits" checked>
-            <span>Show exits</span>
+          <label class="checkbox-control" id="churn-toggle-wrap">
+            <input type="checkbox" id="show-churn">
+            <span>Show filtered churn</span>
           </label>
           <a class="btn btn-primary" id="export-csv-btn" href="/api/export.csv?range=7d&window=1d">
             Export CSV
@@ -115,39 +120,102 @@
 
       <div class="panel-subbar">
         <p class="range-summary" id="range-summary">Loading visitor counts…</p>
-        <div class="legend">
-          <span class="legend-item"><span class="swatch swatch--in"></span>Entries (In)</span>
-          <span class="legend-item" id="legend-out"><span class="swatch swatch--out"></span>Exits (Out)</span>
-          <span class="legend-item" id="legend-shade"><span class="swatch swatch--shade"></span><span id="legend-shade-label">Weekend</span></span>
-        </div>
+        <div class="legend" id="chart-legend"></div>
       </div>
 
       <div class="chart-wrap">
         <canvas id="footfallChart"></canvas>
+      </div>
+
+      <div class="decomp-box" aria-label="Door crossing decomposition">
+        <div class="decomp-header">
+          <p class="decomp-title">
+            How raw door crossings break down in this view
+            <a class="inline-help-link" href="#methodology">How is this calculated?</a>
+          </p>
+          <p class="decomp-total" id="decomp-total">—</p>
+        </div>
+        <div class="decomp-bar" id="decomp-bar" role="img" aria-label="Proportion of visits, re-entries, and brief pop-ins"></div>
+        <div class="decomp-stats" id="decomp-stats"></div>
       </div>
     </section>
 
     <section class="panel" aria-label="Detailed breakdown">
       <div class="panel-header">
         <h2>Period Breakdown</h2>
-        <p class="panel-hint" id="table-hint">Exact counts per interval (Europe/London)</p>
+        <p class="panel-hint" id="table-hint">Estimated visits, raw crossings &amp; occupancy (Europe/London)</p>
       </div>
       <div class="table-wrap">
         <table class="data-table">
           <thead>
             <tr>
               <th>Period</th>
-              <th class="num">Entries (In)</th>
-              <th class="num">Exits (Out)</th>
-              <th class="bar-col">Relative Footfall</th>
+              <th class="num">Est. Visits</th>
+              <th class="num">Public / Out-of-hrs</th>
+              <th class="num">Raw In</th>
+              <th class="num">Filtered Churn</th>
+              <th class="num">Peak Occ</th>
+              <th class="num">Visitor-Hrs</th>
             </tr>
           </thead>
           <tbody id="breakdown-body">
             <tr>
-              <td colspan="4" class="empty-cell">Loading…</td>
+              <td colspan="7" class="empty-cell">Loading…</td>
             </tr>
           </tbody>
         </table>
+      </div>
+    </section>
+
+    <section class="panel methodology-panel" id="methodology" aria-labelledby="methodology-heading">
+      <div class="methodology-intro">
+        <div>
+          <p class="kpi-label">Methodology &amp; Transparency</p>
+          <h2 id="methodology-heading">How we estimate visitors vs. staff &amp; repeat crossings</h2>
+        </div>
+        <p class="methodology-lead">
+          An overhead doorway sensor counts every time someone walks across the entrance line. In a lively exhibition and teaching space, raw door counts naturally include staff stepping out, workshop coffee breaks, and brief peeks into the room. To give curators and visitors a truer picture of engagement, this dashboard analyses the sensor’s ~15-second entry and exit stream using four transparent rules:
+        </p>
+      </div>
+
+      <div class="method-grid">
+        <article class="method-step">
+          <span class="step-badge">1</span>
+          <h3>Filter doorway bounces &amp; brief pop-ins</h3>
+          <p>
+            Simultaneous in/out crossings within the same uplink, exits within <strong>60 seconds</strong> of entry, or solo visits to an empty room lasting <strong>2 minutes or less</strong> (such as security checks or quick glances through the doorway) are separated out as <em>brief pop-ins</em>.
+          </p>
+        </article>
+
+        <article class="method-step">
+          <span class="step-badge">2</span>
+          <h3>Detect short re-entry loops</h3>
+          <p>
+            When someone exits and an entry follows within <strong>10 minutes</strong>, it is matched as a <em>short re-entry</em> rather than a new unique visitor. This captures invigilators stepping out briefly and seminar groups returning from comfort or coffee breaks.
+          </p>
+        </article>
+
+        <article class="method-step">
+          <span class="step-badge">3</span>
+          <h3>Separate public hours from out-of-hours</h3>
+          <p>
+            Remaining sustained visits are split into standard <strong>Public Exhibition Hours (Mon–Sat, 10:00–16:00)</strong> and <strong>Out-of-Hours</strong> (early setup, evening workshops/events, or Sundays), making gallery footfall easy to distinguish from building use.
+          </p>
+        </article>
+
+        <article class="method-step">
+          <span class="step-badge">4</span>
+          <h3>Estimate occupancy &amp; visitor-hours</h3>
+          <p>
+            Running occupancy (<code>in − out</code>, reset to zero overnight) estimates peak simultaneous people in the room and total <strong>Visitor-Hours</strong>. Because brief staff pop-ins add almost zero time, visitor-hours cleanly reflects sustained exhibition and workshop engagement.
+          </p>
+        </article>
+      </div>
+
+      <div class="methodology-note">
+        <p>
+          <strong>Privacy &amp; accuracy note:</strong> The Milesight VS121 sensor is 100% anonymous — it processes overhead silhouettes on-device and only transmits numerical counts (no video, photos, or personal identifiers are ever recorded). Because crossings have no personal IDs, de-duplicated visits are transparent algorithmic estimates rather than exact headcounts; both raw crossings and estimates are always shown and included in CSV exports.
+        </p>
       </div>
     </section>
   </main>

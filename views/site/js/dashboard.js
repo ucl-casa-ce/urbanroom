@@ -4,7 +4,8 @@
   const state = {
     range: '7d',
     window: '1d',
-    showExits: true,
+    mode: 'estimated', // 'estimated' | 'occupancy' | 'raw'
+    showChurn: false,
     timezone: 'Europe/London',
     lastCounts: null,
     chart: null
@@ -19,18 +20,22 @@
     kpiTodayMeta: document.getElementById('kpi-today-meta'),
     kpi7d: document.getElementById('kpi-7d'),
     kpi7dMeta: document.getElementById('kpi-7d-meta'),
-    kpi30d: document.getElementById('kpi-30d'),
-    kpi30dMeta: document.getElementById('kpi-30d-meta'),
-    kpiPeak: document.getElementById('kpi-peak'),
-    kpiPeakMeta: document.getElementById('kpi-peak-meta'),
+    kpiPeakOcc: document.getElementById('kpi-peak-occ'),
+    kpiPeakOccMeta: document.getElementById('kpi-peak-occ-meta'),
+    kpiPersonHours: document.getElementById('kpi-person-hours'),
+    kpiPersonHoursMeta: document.getElementById('kpi-person-hours-meta'),
     rangeButtons: Array.from(document.querySelectorAll('.range-btn')),
+    modeButtons: Array.from(document.querySelectorAll('.mode-btn')),
     windowToggle: document.getElementById('window-toggle'),
     windowButtons: Array.from(document.querySelectorAll('.toggle-chip')),
-    showExits: document.getElementById('show-exits'),
-    legendOut: document.getElementById('legend-out'),
-    legendShadeLabel: document.getElementById('legend-shade-label'),
+    churnToggleWrap: document.getElementById('churn-toggle-wrap'),
+    showChurn: document.getElementById('show-churn'),
     exportBtn: document.getElementById('export-csv-btn'),
     rangeSummary: document.getElementById('range-summary'),
+    chartLegend: document.getElementById('chart-legend'),
+    decompTotal: document.getElementById('decomp-total'),
+    decompBar: document.getElementById('decomp-bar'),
+    decompStats: document.getElementById('decomp-stats'),
     breakdownBody: document.getElementById('breakdown-body'),
     tableHint: document.getElementById('table-hint'),
     tzLabel: document.getElementById('tz-label'),
@@ -42,6 +47,11 @@
 
   function formatNumber(n) {
     return typeof n === 'number' && Number.isFinite(n) ? numFmt.format(n) : '—';
+  }
+
+  function formatHours(h) {
+    if (typeof h !== 'number' || !Number.isFinite(h)) return '—';
+    return `${h.toFixed(1)} h`;
   }
 
   function showError(msg) {
@@ -202,44 +212,98 @@
     if (data.timezone) {
       state.timezone = data.timezone;
       els.tzLabel.textContent = data.timezone;
-      els.tableHint.textContent = `Exact counts per interval (${data.timezone})`;
+      els.tableHint.textContent = `Estimated visits, raw crossings & occupancy (${data.timezone})`;
     }
 
     updateSensorStatus(data.latest);
 
-    els.kpiToday.textContent = formatNumber(data.today.in);
-    const yest = data.yesterday.in;
-    if (yest > 0) {
-      const diff = data.today.in - yest;
-      const sign = diff >= 0 ? '+' : '';
-      els.kpiTodayMeta.textContent = `${sign}${formatNumber(diff)} vs yesterday (${formatNumber(yest)})`;
+    els.kpiToday.textContent = formatNumber(data.today.estVisits);
+    if (data.today.in > 0) {
+      els.kpiTodayMeta.textContent = `${formatNumber(data.today.in)} raw crossings · ${formatNumber(data.today.openEstVisits)} in public hrs`;
+    } else if (data.yesterday.estVisits > 0) {
+      els.kpiTodayMeta.textContent = `0 crossings so far · ${formatNumber(data.yesterday.estVisits)} est. yesterday`;
     } else {
-      els.kpiTodayMeta.textContent = `${formatNumber(data.today.out)} exits today`;
+      els.kpiTodayMeta.textContent = 'No crossings recorded yet today';
     }
 
-    els.kpi7d.textContent = formatNumber(data.last7Days.in);
-    els.kpi7dMeta.textContent = `~${formatNumber(Math.round(data.last7Days.in / 7))} entries / day avg`;
+    els.kpi7d.textContent = formatNumber(data.last7Days.estVisits);
+    els.kpi7dMeta.textContent = `from ${formatNumber(data.last7Days.in)} raw crossings · ${formatNumber(data.last7Days.openEstVisits)} public hrs`;
+  }
 
-    els.kpi30d.textContent = formatNumber(data.last30Days.in);
-    els.kpi30dMeta.textContent = `~${formatNumber(Math.round(data.last30Days.in / 30))} entries / day avg`;
+  function renderLegend(data) {
+    const shadeLabel = data.window === '1d' ? 'Weekend' : 'Open hours (10:00–16:00)';
+    const items = [];
+
+    if (state.mode === 'estimated') {
+      items.push('<span class="legend-item"><span class="swatch swatch--public"></span>Public-hr visits</span>');
+      items.push('<span class="legend-item"><span class="swatch swatch--outhours"></span>Out-of-hrs visits</span>');
+      if (state.showChurn) {
+        items.push('<span class="legend-item"><span class="swatch swatch--reentry"></span>Short re-entries</span>');
+        items.push('<span class="legend-item"><span class="swatch swatch--popin"></span>Brief pop-ins</span>');
+      }
+    } else if (state.mode === 'occupancy') {
+      items.push('<span class="legend-item"><span class="swatch swatch--occ"></span>Peak occupancy</span>');
+    } else {
+      items.push('<span class="legend-item"><span class="swatch swatch--public"></span>Raw entries (In)</span>');
+      items.push('<span class="legend-item"><span class="swatch swatch--out"></span>Raw exits (Out)</span>');
+    }
+
+    items.push(`<span class="legend-item"><span class="swatch swatch--shade"></span>${shadeLabel}</span>`);
+    els.chartLegend.innerHTML = items.join('');
+  }
+
+  function renderDecomposition(data) {
+    const t = data.totals;
+    const totalRaw = t.in || 0;
+
+    if (totalRaw === 0) {
+      els.decompTotal.textContent = '0 raw crossings in this range';
+      els.decompBar.innerHTML = '';
+      els.decompStats.innerHTML = '<span class="decomp-stat">No doorway activity recorded in the selected period.</span>';
+      return;
+    }
+
+    const pct = (val) => ((val / totalRaw) * 100).toFixed(1);
+    const pctRound = (val) => Math.round((val / totalRaw) * 100);
+
+    els.decompTotal.textContent = `${formatNumber(totalRaw)} raw entries → ${formatNumber(t.estVisits)} est. visits (${pctRound(t.estVisits)}%)`;
+
+    els.decompBar.innerHTML = `
+      <div class="decomp-seg decomp-seg--public" style="width:${pct(t.openEstVisits)}%" title="Public-hour visits: ${t.openEstVisits}"></div>
+      <div class="decomp-seg decomp-seg--outhours" style="width:${pct(t.outOfHoursEstVisits)}%" title="Out-of-hours visits: ${t.outOfHoursEstVisits}"></div>
+      <div class="decomp-seg decomp-seg--reentry" style="width:${pct(t.reEntries)}%" title="Short re-entries: ${t.reEntries}"></div>
+      <div class="decomp-seg decomp-seg--popin" style="width:${pct(t.briefPopIns)}%" title="Brief pop-ins: ${t.briefPopIns}"></div>
+    `;
+
+    els.decompStats.innerHTML = `
+      <span class="decomp-stat"><span class="swatch swatch--public"></span>Public-hr visits: <strong>${formatNumber(t.openEstVisits)}</strong> (${pctRound(t.openEstVisits)}%)</span>
+      <span class="decomp-stat"><span class="swatch swatch--outhours"></span>Out-of-hrs visits: <strong>${formatNumber(t.outOfHoursEstVisits)}</strong> (${pctRound(t.outOfHoursEstVisits)}%)</span>
+      <span class="decomp-stat"><span class="swatch swatch--reentry"></span>Short re-entries (&le;10m): <strong>${formatNumber(t.reEntries)}</strong> (${pctRound(t.reEntries)}%)</span>
+      <span class="decomp-stat"><span class="swatch swatch--popin"></span>Brief pop-ins (&le;60s / solo &le;2m): <strong>${formatNumber(t.briefPopIns)}</strong> (${pctRound(t.briefPopIns)}%)</span>
+    `;
   }
 
   function renderChartAndTable(data) {
     state.lastCounts = data;
 
-    // Update peak KPI card
-    if (data.peak) {
-      els.kpiPeak.textContent = formatNumber(data.peak.in);
-      els.kpiPeakMeta.textContent =
+    // Update view-scoped KPI cards (Peak Occupancy & Visitor-Hours)
+    els.kpiPeakOcc.textContent = formatNumber(data.totals.peakOcc);
+    if (data.totals.peakOcc > 0 && data.peak) {
+      const peakWhen =
         data.window === '1h'
           ? formatHourRange(data.peak.time)
-          : formatBucketLabel(data.peak.time, '1d', data.range);
+          : formatBucketLabel(data.peak.time, '1d', data.range, false);
+      els.kpiPeakOccMeta.textContent = `max simultaneous · busiest ${peakWhen}`;
     } else {
-      els.kpiPeak.textContent = '0';
-      els.kpiPeakMeta.textContent = 'No entries in selected range';
+      els.kpiPeakOccMeta.textContent = 'No occupancy recorded in view';
     }
 
-    // Update toolbar summary & export link
+    els.kpiPersonHours.textContent = formatHours(data.totals.personHours);
+    els.kpiPersonHoursMeta.textContent =
+      data.totals.avgDwellMin > 0
+        ? `~${formatNumber(data.totals.avgDwellMin)} min avg per est. visit`
+        : 'Total time spent inside the space';
+
     const rangeLabels = {
       today: 'today',
       '24h': 'the last 24 hours',
@@ -249,39 +313,93 @@
     };
     const label = rangeLabels[data.range] || data.range;
     els.rangeSummary.innerHTML =
-      `<strong>${formatNumber(data.totals.in)}</strong> entries and ` +
-      `<strong>${formatNumber(data.totals.out)}</strong> exits across ${label}`;
+      `<strong>${formatNumber(data.totals.estVisits)}</strong> estimated visits ` +
+      `(<strong>${formatNumber(data.totals.openEstVisits)}</strong> public hours, ` +
+      `<strong>${formatNumber(data.totals.in)}</strong> raw entries) across ${label}`;
+
     els.exportBtn.href = `/api/export.csv?range=${encodeURIComponent(data.range)}&window=${encodeURIComponent(data.window)}`;
-    els.legendOut.style.display = state.showExits ? 'inline-flex' : 'none';
-    if (els.legendShadeLabel) {
-      els.legendShadeLabel.textContent =
-        data.window === '1d' ? 'Weekend' : 'Open hours (10:00–16:00)';
-    }
+    renderLegend(data);
+    renderDecomposition(data);
 
     const labels = data.series.map((d) => formatBucketLabel(d.time, data.window, data.range, true));
-    const inValues = data.series.map((d) => d.in);
-    const outValues = data.series.map((d) => d.out);
+    let chartType = 'bar';
+    let datasets = [];
+    let stacked = false;
+    let yTitle = 'People';
 
-    const datasets = [
-      {
-        label: 'Entries (In)',
-        data: inValues,
-        backgroundColor: '#361a54',
-        hoverBackgroundColor: '#592b8a',
-        borderRadius: 2,
-        maxBarThickness: 36
+    if (state.mode === 'estimated') {
+      stacked = true;
+      datasets = [
+        {
+          label: 'Public-hr visits (10:00–16:00)',
+          data: data.series.map((d) => d.openEstVisits),
+          backgroundColor: '#361a54',
+          hoverBackgroundColor: '#26113d',
+          borderRadius: 2,
+          maxBarThickness: 38
+        },
+        {
+          label: 'Out-of-hrs visits',
+          data: data.series.map((d) => d.outOfHoursEstVisits),
+          backgroundColor: '#7b4ca8',
+          hoverBackgroundColor: '#592b8a',
+          borderRadius: 2,
+          maxBarThickness: 38
+        }
+      ];
+      if (state.showChurn) {
+        datasets.push(
+          {
+            label: 'Short re-entries (≤10m)',
+            data: data.series.map((d) => d.reEntries),
+            backgroundColor: '#b7a2d1',
+            hoverBackgroundColor: '#9f89bd',
+            borderRadius: 2,
+            maxBarThickness: 38
+          },
+          {
+            label: 'Brief pop-ins',
+            data: data.series.map((d) => d.briefPopIns),
+            backgroundColor: '#dfd5ec',
+            hoverBackgroundColor: '#cdc2dc',
+            borderRadius: 2,
+            maxBarThickness: 38
+          }
+        );
       }
-    ];
-
-    if (state.showExits) {
-      datasets.push({
-        label: 'Exits (Out)',
-        data: outValues,
-        backgroundColor: '#c4b5d8',
-        hoverBackgroundColor: '#9f89bd',
-        borderRadius: 2,
-        maxBarThickness: 36
-      });
+      yTitle = state.showChurn ? 'Crossings' : 'Est. Visits';
+    } else if (state.mode === 'occupancy') {
+      datasets = [
+        {
+          label: 'Peak occupancy (people in room)',
+          data: data.series.map((d) => d.peakOcc),
+          backgroundColor: '#592b8a',
+          hoverBackgroundColor: '#361a54',
+          borderRadius: 2,
+          maxBarThickness: 38
+        }
+      ];
+      yTitle = 'Peak People in Room';
+    } else {
+      datasets = [
+        {
+          label: 'Raw entries (In)',
+          data: data.series.map((d) => d.in),
+          backgroundColor: '#361a54',
+          hoverBackgroundColor: '#592b8a',
+          borderRadius: 2,
+          maxBarThickness: 32
+        },
+        {
+          label: 'Raw exits (Out)',
+          data: data.series.map((d) => d.out),
+          backgroundColor: '#c4b5d8',
+          hoverBackgroundColor: '#9f89bd',
+          borderRadius: 2,
+          maxBarThickness: 32
+        }
+      ];
+      yTitle = 'Door Crossings';
     }
 
     if (state.chart) {
@@ -289,7 +407,7 @@
     }
 
     state.chart = new Chart(els.canvas.getContext('2d'), {
-      type: 'bar',
+      type: chartType,
       data: { labels, datasets },
       options: {
         responsive: true,
@@ -308,12 +426,27 @@
                 return data.window === '1h'
                   ? formatHourRange(point.time)
                   : formatBucketLabel(point.time, '1d', data.range, false);
+              },
+              afterBody(items) {
+                if (!items.length) return '';
+                const pt = data.series[items[0].dataIndex];
+                const extra = [];
+                if (state.mode === 'estimated') {
+                  extra.push(`Peak occupancy: ${pt.peakOcc} · Visitor-hrs: ${pt.personHours.toFixed(1)} h`);
+                  if (!state.showChurn && (pt.reEntries > 0 || pt.briefPopIns > 0)) {
+                    extra.push(`Filtered: ${pt.reEntries} re-entries, ${pt.briefPopIns} pop-ins (${pt.in} raw in)`);
+                  }
+                } else if (state.mode === 'occupancy') {
+                  extra.push(`Visitor-hours: ${pt.personHours.toFixed(1)} h · Est. visits: ${pt.estVisits}`);
+                }
+                return extra;
               }
             }
           }
         },
         scales: {
           x: {
+            stacked,
             grid: { display: false },
             ticks: {
               color: '#5a5266',
@@ -323,6 +456,7 @@
             }
           },
           y: {
+            stacked,
             beginAtZero: true,
             border: { display: false },
             grid: { color: '#ece7f2' },
@@ -332,7 +466,7 @@
             },
             title: {
               display: true,
-              text: 'People',
+              text: yTitle,
               color: '#5a5266',
               font: { size: 12, weight: '600' }
             }
@@ -347,12 +481,11 @@
 
   function renderBreakdownTable(data) {
     if (!data.series || data.series.length === 0) {
-      els.breakdownBody.innerHTML = '<tr><td colspan="4" class="empty-cell">No data for this period.</td></tr>';
+      els.breakdownBody.innerHTML = '<tr><td colspan="7" class="empty-cell">No data for this period.</td></tr>';
       return;
     }
 
-    const maxIn = Math.max(1, ...data.series.map((d) => d.in));
-    // Show most recent periods first so curators immediately see today/latest hour
+    // Most recent periods first
     const rows = [...data.series].reverse();
 
     els.breakdownBody.innerHTML = rows
@@ -361,17 +494,22 @@
           data.window === '1h'
             ? formatHourRange(pt.time)
             : formatBucketLabel(pt.time, '1d', data.range, false);
-        const pct = Math.round((pt.in / maxIn) * 100);
+        const churnTotal = pt.reEntries + pt.briefPopIns;
+        const churnDetail =
+          churnTotal > 0
+            ? `${formatNumber(churnTotal)} <span class="muted-sub">(${pt.reEntries}r / ${pt.briefPopIns}p)</span>`
+            : '0';
+        const splitDetail = `${formatNumber(pt.openEstVisits)} <span class="muted-sub">/ ${formatNumber(pt.outOfHoursEstVisits)}</span>`;
+
         return `
           <tr>
             <td>${periodLabel}</td>
-            <td class="num"><strong>${formatNumber(pt.in)}</strong></td>
-            <td class="num">${formatNumber(pt.out)}</td>
-            <td class="bar-col">
-              <div class="mini-bar-track" aria-hidden="true">
-                <div class="mini-bar-fill" style="width: ${pct}%"></div>
-              </div>
-            </td>
+            <td class="num"><strong>${formatNumber(pt.estVisits)}</strong></td>
+            <td class="num">${splitDetail}</td>
+            <td class="num">${formatNumber(pt.in)}</td>
+            <td class="num">${churnDetail}</td>
+            <td class="num">${formatNumber(pt.peakOcc)}</td>
+            <td class="num">${formatHours(pt.personHours)}</td>
           </tr>
         `;
       })
@@ -385,6 +523,12 @@
       btn.setAttribute('aria-selected', String(active));
     });
 
+    els.modeButtons.forEach((btn) => {
+      const active = btn.dataset.mode === state.mode;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-selected', String(active));
+    });
+
     const showWindowToggle = state.range === '7d';
     els.windowToggle.hidden = !showWindowToggle;
     if (showWindowToggle) {
@@ -392,6 +536,8 @@
         btn.classList.toggle('is-active', btn.dataset.window === state.window);
       });
     }
+
+    els.churnToggleWrap.style.display = state.mode === 'estimated' ? 'inline-flex' : 'none';
   }
 
   async function loadSummary() {
@@ -447,6 +593,18 @@
     });
   });
 
+  els.modeButtons.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const nextMode = btn.dataset.mode;
+      if (nextMode === state.mode) return;
+      state.mode = nextMode;
+      syncControls();
+      if (state.lastCounts) {
+        renderChartAndTable(state.lastCounts);
+      }
+    });
+  });
+
   els.windowButtons.forEach((btn) => {
     btn.addEventListener('click', () => {
       const nextWindow = btn.dataset.window;
@@ -460,8 +618,8 @@
     });
   });
 
-  els.showExits.addEventListener('change', () => {
-    state.showExits = els.showExits.checked;
+  els.showChurn.addEventListener('change', () => {
+    state.showChurn = els.showChurn.checked;
     if (state.lastCounts) {
       renderChartAndTable(state.lastCounts);
     }

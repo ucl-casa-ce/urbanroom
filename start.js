@@ -6,6 +6,7 @@ const createError = require('http-errors');
 const path = require('path');
 const logger = require('morgan');
 const { InfluxDB } = require('@influxdata/influxdb-client');
+const { analyzeEventStream, getLocalParts } = require('./analytics');
 
 const app = express();
 const port = Number(process.env.PORT) || 3000;
@@ -22,6 +23,10 @@ const influxDeviceValue =
   'v3/milesight-occupancy-counter@ttn/devices/urban-room/up';
 const timeZone = process.env.TIMEZONE || 'Europe/London';
 
+// Event-triggered (~15s) crossing fields used for visitor estimation & occupancy
+const FIELD_LINE_IN = 'uplink_message_decoded_payload_line_in';
+const FIELD_LINE_OUT = 'uplink_message_decoded_payload_line_out';
+// Periodic (~10m) summary fields also checked for sensor heartbeat
 const FIELD_IN = 'uplink_message_decoded_payload_in';
 const FIELD_OUT = 'uplink_message_decoded_payload_out';
 const FIELD_TOTAL_IN = 'uplink_message_decoded_payload_line_total_in';
@@ -55,20 +60,8 @@ function escapeFlux(value) {
 
 // Return { year, month, day } for a Date in the configured timezone
 function getLocalDateParts(date, tz) {
-  const parts = new Intl.DateTimeFormat('en-GB', {
-    timeZone: tz,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit'
-  }).formatToParts(date);
-  const map = Object.fromEntries(parts.map((p) => [p.type, Number(p.value)]));
-  return { year: map.year, month: map.month, day: map.day };
-}
-
-// Format a Date as YYYY-MM-DD in the configured timezone
-function getLocalDateKey(date, tz) {
-  const { year, month, day } = getLocalDateParts(date, tz);
-  return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  const p = getLocalParts(date, tz);
+  return { year: p.year, month: p.month, day: p.day, dayKey: p.dayKey };
 }
 
 // Convert local midnight (year, month, day 00:00:00 in tz) to a UTC Date
@@ -103,21 +96,70 @@ function startOfLocalDaysAgo(daysAgo, tz) {
   );
 }
 
+// Generate contiguous local calendar days from startDaysAgo down to 0 (today)
+function buildLocalDaySlots(daysBack, tz) {
+  const slots = [];
+  for (let d = daysBack; d >= 0; d--) {
+    const startUtc = startOfLocalDaysAgo(d, tz);
+    const { dayKey } = getLocalDateParts(startUtc, tz);
+    slots.push({ time: startUtc.toISOString(), dayKey });
+  }
+  return slots;
+}
+
+// Generate contiguous UTC hour-aligned slots from startDate through current hour
+function buildHourSlots(startDate) {
+  const slots = [];
+  const startMs = Math.floor(startDate.getTime() / 3600000) * 3600000;
+  const endMs = Math.floor(Date.now() / 3600000) * 3600000;
+  for (let ms = startMs; ms <= endMs; ms += 3600000) {
+    slots.push({ time: new Date(ms).toISOString(), hourMs: ms });
+  }
+  return slots;
+}
+
 // Allowed range presets and window options (strictly whitelisted)
 const RANGE_PRESETS = {
-  today: { defaultWindow: '1h', allowedWindows: ['1h'], getStart: () => startOfLocalDaysAgo(0, timeZone) },
+  today: {
+    daysBack: 0,
+    defaultWindow: '1h',
+    allowedWindows: ['1h'],
+    getStart: () => startOfLocalDaysAgo(0, timeZone),
+    getFetchStart: () => startOfLocalDaysAgo(0, timeZone)
+  },
   '24h': {
+    daysBack: 1,
     defaultWindow: '1h',
     allowedWindows: ['1h'],
     getStart: () => {
       const now = new Date();
       now.setMinutes(0, 0, 0);
       return new Date(now.getTime() - 23 * 60 * 60 * 1000);
-    }
+    },
+    // Fetch from yesterday midnight so overnight occupancy reset is exact
+    getFetchStart: () => startOfLocalDaysAgo(1, timeZone)
   },
-  '7d': { defaultWindow: '1d', allowedWindows: ['1h', '1d'], getStart: () => startOfLocalDaysAgo(6, timeZone) },
-  '30d': { defaultWindow: '1d', allowedWindows: ['1d'], getStart: () => startOfLocalDaysAgo(29, timeZone) },
-  '90d': { defaultWindow: '1d', allowedWindows: ['1d'], getStart: () => startOfLocalDaysAgo(89, timeZone) }
+  '7d': {
+    daysBack: 6,
+    defaultWindow: '1d',
+    allowedWindows: ['1h', '1d'],
+    getStart: () => startOfLocalDaysAgo(6, timeZone),
+    getFetchStart: () => startOfLocalDaysAgo(6, timeZone)
+  },
+  '30d': {
+    daysBack: 29,
+    defaultWindow: '1d',
+    allowedWindows: ['1d'],
+    getStart: () => startOfLocalDaysAgo(29, timeZone),
+    getFetchStart: () => startOfLocalDaysAgo(29, timeZone)
+  },
+  '90d': {
+    daysBack: 89,
+    defaultWindow: '1d',
+    allowedWindows: ['1d'],
+    getStart: () => startOfLocalDaysAgo(89, timeZone),
+    getFetchStart: () => startOfLocalDaysAgo(89, timeZone)
+  }
 };
 
 function resolveQueryParams(rawRange, rawWindow) {
@@ -125,7 +167,13 @@ function resolveQueryParams(rawRange, rawWindow) {
   const preset = RANGE_PRESETS[range];
   const window =
     rawWindow && preset.allowedWindows.includes(rawWindow) ? rawWindow : preset.defaultWindow;
-  return { range, window, start: preset.getStart() };
+  return {
+    range,
+    window,
+    daysBack: preset.daysBack,
+    start: preset.getStart(),
+    fetchStart: preset.getFetchStart()
+  };
 }
 
 function buildBaseFilter() {
@@ -135,40 +183,36 @@ function buildBaseFilter() {
   `;
 }
 
-// Query bucketed in/out interval sums from InfluxDB
-async function fetchCountSeries(startDate, windowEvery) {
+// Fetch event-level (~15s) line_in / line_out crossings from InfluxDB
+async function fetchLineEvents(startDate) {
   const fluxQuery = `
-    import "timezone"
-    option location = timezone.location(name: "${escapeFlux(timeZone)}")
-
     from(bucket: "${escapeFlux(influxBucket)}")
       |> range(start: ${startDate.toISOString()})
       ${buildBaseFilter()}
-      |> filter(fn: (r) => r["_field"] == "${FIELD_IN}" or r["_field"] == "${FIELD_OUT}")
+      |> filter(fn: (r) => r["_field"] == "${FIELD_LINE_IN}" or r["_field"] == "${FIELD_LINE_OUT}")
       |> group(columns: ["_field"])
-      |> aggregateWindow(every: ${windowEvery}, fn: sum, createEmpty: true, timeSrc: "_start")
-      |> yield(name: "counts")
   `;
 
   const rows = await influxQueryApi.collectRows(fluxQuery);
   const byTime = new Map();
 
   for (const row of rows) {
-    const time = row._time;
-    if (!time) continue;
-    if (!byTime.has(time)) {
-      byTime.set(time, { time, in: 0, out: 0 });
+    if (!row._time) continue;
+    if (!byTime.has(row._time)) {
+      byTime.set(row._time, { t: new Date(row._time), in: 0, out: 0 });
     }
-    const entry = byTime.get(time);
+    const ev = byTime.get(row._time);
     const val = row._value === null || row._value === undefined ? 0 : Math.round(Number(row._value));
-    if (row._field === FIELD_IN) entry.in = val;
-    if (row._field === FIELD_OUT) entry.out = val;
+    if (row._field === FIELD_LINE_IN) ev.in = val;
+    if (row._field === FIELD_LINE_OUT) ev.out = val;
   }
 
-  return Array.from(byTime.values()).sort((a, b) => new Date(a.time) - new Date(b.time));
+  return Array.from(byTime.values())
+    .filter((ev) => ev.in > 0 || ev.out > 0)
+    .sort((a, b) => a.t - b.t);
 }
 
-// Query the most recent reading across all four counter fields
+// Query the most recent reading across counter fields for sensor health status
 async function fetchLatestReading() {
   const fluxQuery = `
     from(bucket: "${escapeFlux(influxBucket)}")
@@ -177,6 +221,8 @@ async function fetchLatestReading() {
       |> filter(fn: (r) =>
         r["_field"] == "${FIELD_IN}" or
         r["_field"] == "${FIELD_OUT}" or
+        r["_field"] == "${FIELD_LINE_IN}" or
+        r["_field"] == "${FIELD_LINE_OUT}" or
         r["_field"] == "${FIELD_TOTAL_IN}" or
         r["_field"] == "${FIELD_TOTAL_OUT}"
       )
@@ -185,9 +231,7 @@ async function fetchLatestReading() {
   `;
 
   const rows = await influxQueryApi.collectRows(fluxQuery);
-  if (rows.length === 0) {
-    return null;
-  }
+  if (rows.length === 0) return null;
 
   const latest = {
     time: null,
@@ -211,6 +255,113 @@ async function fetchLatestReading() {
   return latest;
 }
 
+function emptyBucket(time) {
+  return {
+    time,
+    in: 0,
+    out: 0,
+    estVisits: 0,
+    openEstVisits: 0,
+    outOfHoursEstVisits: 0,
+    reEntries: 0,
+    briefPopIns: 0,
+    peakOcc: 0,
+    personHours: 0
+  };
+}
+
+// Build bucketed series + range totals from event-level analytics
+async function buildCountsPayload(rawRange, rawWindow) {
+  const { range, window, daysBack, start, fetchStart } = resolveQueryParams(rawRange, rawWindow);
+  const events = await fetchLineEvents(fetchStart);
+  const analyzed = analyzeEventStream(events, { timeZone });
+
+  let series;
+  if (window === '1d') {
+    const slots = buildLocalDaySlots(daysBack, timeZone);
+    series = slots.map(({ time, dayKey }) => {
+      const d = analyzed.dailyMap.get(dayKey);
+      if (!d) return emptyBucket(time);
+      return {
+        time,
+        in: d.rawIn,
+        out: d.rawOut,
+        estVisits: d.estVisits,
+        openEstVisits: d.openEstVisits,
+        outOfHoursEstVisits: d.outOfHoursEstVisits,
+        reEntries: d.reEntries,
+        briefPopIns: d.briefPopIns,
+        peakOcc: d.peakOcc,
+        personHours: d.personHours
+      };
+    });
+  } else {
+    const slots = buildHourSlots(start);
+    series = slots.map(({ time, hourMs }) => {
+      const h = analyzed.hourlyMap.get(hourMs);
+      if (!h) return emptyBucket(time);
+      return {
+        time,
+        in: h.rawIn,
+        out: h.rawOut,
+        estVisits: h.estVisits,
+        openEstVisits: h.openEstVisits,
+        outOfHoursEstVisits: h.outOfHoursEstVisits,
+        reEntries: h.reEntries,
+        briefPopIns: h.briefPopIns,
+        peakOcc: h.peakOcc,
+        personHours: Number((h.personMinutes / 60).toFixed(2))
+      };
+    });
+  }
+
+  const totals = {
+    in: 0,
+    out: 0,
+    estVisits: 0,
+    openEstVisits: 0,
+    outOfHoursEstVisits: 0,
+    reEntries: 0,
+    briefPopIns: 0,
+    peakOcc: 0,
+    personHours: 0
+  };
+
+  let peak = null;
+  let totalPersonHoursRaw = 0;
+
+  for (const pt of series) {
+    totals.in += pt.in;
+    totals.out += pt.out;
+    totals.estVisits += pt.estVisits;
+    totals.openEstVisits += pt.openEstVisits;
+    totals.outOfHoursEstVisits += pt.outOfHoursEstVisits;
+    totals.reEntries += pt.reEntries;
+    totals.briefPopIns += pt.briefPopIns;
+    if (pt.peakOcc > totals.peakOcc) totals.peakOcc = pt.peakOcc;
+    totalPersonHoursRaw += pt.personHours;
+
+    if (!peak || pt.estVisits > peak.estVisits || (pt.estVisits === peak.estVisits && pt.in > peak.in)) {
+      peak = { time: pt.time, estVisits: pt.estVisits, in: pt.in, peakOcc: pt.peakOcc };
+    }
+  }
+
+  totals.personHours = Number(totalPersonHoursRaw.toFixed(1));
+  totals.avgDwellMin =
+    totals.estVisits > 0 ? Math.round((totalPersonHoursRaw * 60) / totals.estVisits) : 0;
+
+  return {
+    range,
+    window,
+    timezone: timeZone,
+    generatedAt: new Date().toISOString(),
+    parameters: analyzed.parameters,
+    totals,
+    peak: peak && (peak.estVisits > 0 || peak.in > 0) ? peak : null,
+    series
+  };
+}
+
 // Routes
 app.get('/', (req, res) => {
   res.render('site/index.html');
@@ -220,48 +371,101 @@ app.get('/health', (req, res) => {
   res.send('1');
 });
 
-// Summary KPIs for the curator header cards
+// Summary KPIs for the curator header cards (30d event-level analysis + latest heartbeat)
 app.get('/api/summary', async (req, res) => {
   try {
     const start30d = startOfLocalDaysAgo(29, timeZone);
-    const [daily30, latest] = await Promise.all([
-      fetchCountSeries(start30d, '1d'),
+    const [events30, latest] = await Promise.all([
+      fetchLineEvents(start30d),
       fetchLatestReading()
     ]);
 
-    const todayKey = getLocalDateKey(new Date(), timeZone);
-    const yesterdayKey = getLocalDateKey(startOfLocalDaysAgo(1, timeZone), timeZone);
-    const sevenDayCutoff = startOfLocalDaysAgo(6, timeZone).getTime();
+    const analyzed = analyzeEventStream(events30, { timeZone });
+    const todayKey = getLocalDateParts(new Date(), timeZone).dayKey;
+    const yesterdayKey = getLocalDateParts(startOfLocalDaysAgo(1, timeZone), timeZone).dayKey;
+    const last7Keys = new Set(buildLocalDaySlots(6, timeZone).map((s) => s.dayKey));
 
-    const today = { in: 0, out: 0 };
-    const yesterday = { in: 0, out: 0 };
-    const last7Days = { in: 0, out: 0 };
-    const last30Days = { in: 0, out: 0 };
+    const emptySummary = () => ({
+      in: 0,
+      out: 0,
+      estVisits: 0,
+      openEstVisits: 0,
+      outOfHoursEstVisits: 0,
+      reEntries: 0,
+      briefPopIns: 0,
+      peakOcc: 0,
+      personHours: 0,
+      currentOcc: 0
+    });
 
-    for (const bucket of daily30) {
-      const bucketDate = new Date(bucket.time);
-      const key = getLocalDateKey(bucketDate, timeZone);
+    const today = emptySummary();
+    const yesterday = emptySummary();
+    const last7Days = emptySummary();
+    const last30Days = emptySummary();
 
-      last30Days.in += bucket.in;
-      last30Days.out += bucket.out;
+    let ph7 = 0;
+    let ph30 = 0;
 
-      if (bucketDate.getTime() >= sevenDayCutoff) {
-        last7Days.in += bucket.in;
-        last7Days.out += bucket.out;
+    for (const [dayKey, d] of analyzed.dailyMap.entries()) {
+      last30Days.in += d.rawIn;
+      last30Days.out += d.rawOut;
+      last30Days.estVisits += d.estVisits;
+      last30Days.openEstVisits += d.openEstVisits;
+      last30Days.outOfHoursEstVisits += d.outOfHoursEstVisits;
+      last30Days.reEntries += d.reEntries;
+      last30Days.briefPopIns += d.briefPopIns;
+      if (d.peakOcc > last30Days.peakOcc) last30Days.peakOcc = d.peakOcc;
+      ph30 += d.personMinutes;
+
+      if (last7Keys.has(dayKey)) {
+        last7Days.in += d.rawIn;
+        last7Days.out += d.rawOut;
+        last7Days.estVisits += d.estVisits;
+        last7Days.openEstVisits += d.openEstVisits;
+        last7Days.outOfHoursEstVisits += d.outOfHoursEstVisits;
+        last7Days.reEntries += d.reEntries;
+        last7Days.briefPopIns += d.briefPopIns;
+        if (d.peakOcc > last7Days.peakOcc) last7Days.peakOcc = d.peakOcc;
+        ph7 += d.personMinutes;
       }
-      if (key === todayKey) {
-        today.in += bucket.in;
-        today.out += bucket.out;
+
+      if (dayKey === todayKey) {
+        Object.assign(today, {
+          in: d.rawIn,
+          out: d.rawOut,
+          estVisits: d.estVisits,
+          openEstVisits: d.openEstVisits,
+          outOfHoursEstVisits: d.outOfHoursEstVisits,
+          reEntries: d.reEntries,
+          briefPopIns: d.briefPopIns,
+          peakOcc: d.peakOcc,
+          personHours: d.personHours,
+          currentOcc: d.endOcc
+        });
       }
-      if (key === yesterdayKey) {
-        yesterday.in += bucket.in;
-        yesterday.out += bucket.out;
+
+      if (dayKey === yesterdayKey) {
+        Object.assign(yesterday, {
+          in: d.rawIn,
+          out: d.rawOut,
+          estVisits: d.estVisits,
+          openEstVisits: d.openEstVisits,
+          outOfHoursEstVisits: d.outOfHoursEstVisits,
+          reEntries: d.reEntries,
+          briefPopIns: d.briefPopIns,
+          peakOcc: d.peakOcc,
+          personHours: d.personHours
+        });
       }
     }
+
+    last7Days.personHours = Number((ph7 / 60).toFixed(1));
+    last30Days.personHours = Number((ph30 / 60).toFixed(1));
 
     res.json({
       timezone: timeZone,
       generatedAt: new Date().toISOString(),
+      parameters: analyzed.parameters,
       today,
       yesterday,
       last7Days,
@@ -274,43 +478,21 @@ app.get('/api/summary', async (req, res) => {
   }
 });
 
-// Time-series visitor counts for the selected range and bucket size
+// Time-series visitor estimates, raw counts & peak occupancy for the selected range
 app.get('/api/counts', async (req, res) => {
-  const { range, window, start } = resolveQueryParams(req.query.range, req.query.window);
   try {
-    const series = await fetchCountSeries(start, window);
-    let totalIn = 0;
-    let totalOut = 0;
-    let peak = null;
-
-    for (const point of series) {
-      totalIn += point.in;
-      totalOut += point.out;
-      if (!peak || point.in > peak.in) {
-        peak = { time: point.time, in: point.in, out: point.out };
-      }
-    }
-
-    res.json({
-      range,
-      window,
-      timezone: timeZone,
-      generatedAt: new Date().toISOString(),
-      totals: { in: totalIn, out: totalOut },
-      peak: peak && peak.in > 0 ? peak : null,
-      series
-    });
+    const payload = await buildCountsPayload(req.query.range, req.query.window);
+    res.json(payload);
   } catch (err) {
     console.error('InfluxDB counts error:', err);
     res.status(500).json({ error: 'Failed to load visitor counts from InfluxDB.' });
   }
 });
 
-// CSV export for curator reporting
+// CSV export for curator reporting (includes both estimated visits and raw counts)
 app.get('/api/export.csv', async (req, res) => {
-  const { range, window, start } = resolveQueryParams(req.query.range, req.query.window);
   try {
-    const series = await fetchCountSeries(start, window);
+    const payload = await buildCountsPayload(req.query.range, req.query.window);
     const localFmt = new Intl.DateTimeFormat('en-GB', {
       timeZone,
       year: 'numeric',
@@ -321,17 +503,33 @@ app.get('/api/export.csv', async (req, res) => {
       hour12: false
     });
 
-    const lines = ['timestamp_utc,local_time_london,entries_in,exits_out'];
-    for (const row of series) {
+    const lines = [
+      'timestamp_utc,local_time_london,est_visits,est_visits_public_hours,est_visits_out_of_hours,short_reentries,brief_popins,raw_entries_in,raw_exits_out,peak_occupancy,person_hours'
+    ];
+    for (const row of payload.series) {
       const localLabel = localFmt.format(new Date(row.time)).replace(',', '');
-      lines.push(`${row.time},"${localLabel}",${row.in},${row.out}`);
+      lines.push(
+        [
+          row.time,
+          `"${localLabel}"`,
+          row.estVisits,
+          row.openEstVisits,
+          row.outOfHoursEstVisits,
+          row.reEntries,
+          row.briefPopIns,
+          row.in,
+          row.out,
+          row.peakOcc,
+          row.personHours
+        ].join(',')
+      );
     }
 
-    const dateStamp = getLocalDateKey(new Date(), timeZone);
+    const dateStamp = getLocalDateParts(new Date(), timeZone).dayKey;
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
     res.setHeader(
       'Content-Disposition',
-      `attachment; filename="urbanroom-footfall-${range}-${window}-${dateStamp}.csv"`
+      `attachment; filename="urbanroom-footfall-${payload.range}-${payload.window}-${dateStamp}.csv"`
     );
     res.send(lines.join('\n') + '\n');
   } catch (err) {

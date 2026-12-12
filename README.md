@@ -4,14 +4,16 @@ Simple Node.js + Express dashboard plotting line-crossing visitor counts from a 
 
 Hosted at [https://urbanroom.cetools.org](https://urbanroom.cetools.org) via Portainer using the container image `ghcr.io/ucl-casa-ce/urbanroom:latest`.
 
+![Camera view](/images/camera-line-view.jpeg)
+
 ## Data Source (InfluxDB v2)
 
 - **Bucket**: `ce_bucket` (override with `INFLUX_BUCKET`)
 - **Measurement**: `mqtt_consumer` (override with `INFLUX_MEASUREMENT`)
 - **Device tag**: `milesight-occupancy-counter = v3/milesight-occupancy-counter@ttn/devices/urban-room/up`
 - **Fields**:
-  - `uplink_message_decoded_payload_in` / `uplink_message_decoded_payload_out` (periodic interval counts, aggregated with `sum`)
-  - `uplink_message_decoded_payload_line_total_in` / `uplink_message_decoded_payload_line_total_out` (latest sensor status check)
+  - `uplink_message_decoded_payload_line_in` / `uplink_message_decoded_payload_line_out` (event-triggered ~15s crossings used by `analytics.js` to estimate sustained visits, filter doorway pop-ins and short re-entry loops, and reconstruct occupancy & visitor-hours)
+  - `uplink_message_decoded_payload_in` / `uplink_message_decoded_payload_out` & `line_total_*` (periodic ~10m summaries used for sensor heartbeat status)
 
 ## Local Development
 
@@ -42,3 +44,5 @@ In Portainer, configure the container with port `3000` exposed and the following
 - *(Optional)* `INFLUX_BUCKET` (defaults to `ce_bucket`), `TIMEZONE` (defaults to `Europe/London`)
 
 The container includes a `HEALTHCHECK` against `GET /health`.
+
+![Dashboard screenshot](/images/urban-room-daily.jpeg)

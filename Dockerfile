@@ -7,7 +7,7 @@ COPY package*.json ./
 RUN if [ -f package-lock.json ]; then npm ci --omit=dev; else npm install --omit=dev; fi
 
 # Copy application source
-COPY start.js ./
+COPY start.js analytics.js ./
 COPY views ./views
 
 EXPOSE 3000
